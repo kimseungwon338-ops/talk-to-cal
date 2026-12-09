@@ -1,0 +1,14 @@
+const {writeFileSync} = require('node:fs');
+const {join,dirname} = require('node:path');
+const vendor = join(dirname(process.execPath),'node_modules/npm/node_modules/qrcode-terminal/vendor/QRCode');
+const QR = require(vendor);
+const target = new URL(process.argv[2]);
+if (target.protocol !== 'https:') throw Error('Enter an HTTPS site address');
+target.searchParams.set('demo','1');
+const qr = new QR(-1,require(join(vendor,'QRErrorCorrectLevel')).M);
+qr.addData(target.href);
+qr.make();
+const width = qr.getModuleCount() + 8;
+const cells = qr.modules.flatMap((row,y) => row.map((dark,x) => dark ? 'M'+(x+4)+' '+(y+4)+'h1v1h-1z' : '')).join('');
+writeFileSync(process.argv[3] || 'talk-to-cal-qr.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 '+width+' '+width+'" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="'+cells+'"/></svg>');
+console.log(target.href);
