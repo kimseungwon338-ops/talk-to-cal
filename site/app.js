@@ -18,7 +18,9 @@ function createRow(data={}) {
   return {id:Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),title:'',day:'',time:'',endTime:'',endDay:'',place:'',owner:'',reason:'',change:'',
     evidence:[],kind:/마감|제출/.test(data.title||'')?'deadline':'meeting',...data,status,confirmed:!['undated','cancelled'].includes(status) && data.confirmed!==false,selected:false};
 }
-function allowed(r) {return !!(r.day && r.title.trim() && r.confirmed && r.status!=='cancelled' && (!r.endDay || r.kind==='deadline' || r.endDay>=r.day) && !(r.kind!=='deadline' && r.endDay===r.day && r.endTime && r.endTime<r.time));}
+function allowed(row) {
+  return row.confirmed && row.status !== 'cancelled' && !TalkCalendar.scheduleError(row);
+}
 function persist() {
   if(phase!=='ready') return;
   // Keep just the transcript lines needed to explain or re-date the saved cards.
@@ -68,7 +70,10 @@ function formatDay(row) {
   if (!row.day) return '날짜 확인 필요';
   const date = new Date(row.day+'T12:00:00Z');
   const day = (date.getUTCMonth()+1)+'월 '+date.getUTCDate()+'일('+'일월화수목금토'[date.getUTCDay()]+')';
-  if (!row.time) return day+(row.kind==='deadline'?'까지 · 시간 미정':' · 종일');
+  if (!row.time) {
+    if (row.kind === 'deadline') return day + '까지 · 시간 미정';
+    return day + (row.endDay && row.endDay !== row.day ? ' ~ ' + row.endDay : '') + ' · 종일';
+  }
   return day+' '+TalkCalendar.clockLabel(row.time)+(row.kind==='deadline'?'까지':row.endTime?' ~ '+(row.endDay && row.endDay!==row.day ? row.endDay+' ' : '')+TalkCalendar.clockLabel(row.endTime):'');
 }
 function card(row,editing=false) {
@@ -100,7 +105,7 @@ function card(row,editing=false) {
       if(label) tags.append(element('span','tag '+style,label));
     }
     tags.append(badge);
-    meta.textContent = [(!row.confirmed && row.status!=='cancelled')&&row.reason,row.place&&'장소  '+row.place,row.owner&&'담당  '+row.owner,!row.confirmed&&!['cancelled','undated'].includes(row.status)&&'확인 필요'].filter(Boolean).join('　');
+    meta.textContent = [(!row.confirmed && row.status!=='cancelled')&&row.reason,row.day && row.status!=='cancelled' && TalkCalendar.scheduleError(row),row.place&&'장소  '+row.place,row.owner&&'담당  '+row.owner,!row.confirmed&&!['cancelled','undated'].includes(row.status)&&'확인 필요'].filter(Boolean).join('　');
     cart();
   };
   check.onchange = () => {row.selected=check.checked;changed();};
@@ -127,7 +132,7 @@ function card(row,editing=false) {
   }
   if (!row.confirmed && row.status!=='cancelled') {
     const confirm=element('button','','이 일정 확정');
-    confirm.onclick=()=>{if (!row.day || !row.title.trim()) { $('status').textContent='일정명과 날짜를 입력한 뒤 확정하세요.';return; }row.confirmed=true;row.status='confirmed';row.reason='';row.selected=true;row.dateEdited=true;render();changed();$('rows').querySelector('[data-id="'+row.id+'"] input').focus();$('status').textContent='일정이 확정되어 목록으로 이동했어요.';};fields.append(confirm);
+    confirm.onclick=()=>{const error=TalkCalendar.scheduleError(row);if (error) { $('status').textContent=error;return; }row.confirmed=true;row.status='confirmed';row.reason='';row.selected=true;row.dateEdited=true;render();changed();$('rows').querySelector('[data-id="'+row.id+'"] input').focus();$('status').textContent='일정이 확정되어 목록으로 이동했어요.';};fields.append(confirm);
   }
   box.dataset.id=row.id; head.append(pick,title);tools.append(proof);if(row.status==='undated'){const next=element('div','dateAction');next.append(element('span','','날짜를 입력하면 담을 수 있어요'),edit);tools.append(next);}else if(row.status!=='cancelled') tools.append(edit);tools.append(google);box.append(head,when,tags,meta,tools,quotes,fields);refresh();return box;
 }
@@ -295,7 +300,7 @@ function useText(ai) {
   if(!chat || !base){$('status').textContent='대화 원문과 기준일을 입력하세요.';return;}
   clearPreview();
   if(ai) return run(async()=>({...await send('/api/extract',JSON.stringify({chat,base}),'application/json'),textBase:base}),false,()=>useText(true));
-  reset();receive({events:TalkCalendar.extract(chat,base)},false);
+  reset();receive(TalkCalendar.extractConversation(chat,base),false);
 }
 $('extract').onclick=()=>useText(false);$('textAI').onclick=()=>useText(true);
 const textExamples = [
@@ -315,7 +320,7 @@ $('download').onclick=()=>{
     errorBanner();
     const blob=new Blob([TalkCalendar.toICS(selected)],{type:'text/calendar;charset=utf-8'});
     const stamp = new Date().toISOString().replace(/[-:.]/g, '');
-    const suffix = crypto.randomUUID().slice(0, 8);
+    const suffix = Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => byte.toString(16).padStart(2, '0')).join('');
     const url = URL.createObjectURL(blob);
     const a = element('a');
     a.href = url;
@@ -347,7 +352,16 @@ function initialize(){
   let saved;
   try{saved=JSON.parse(sessionStorage.getItem('talk-results-v2'));}catch{}
   reset();
-  if(!saved?.rows || !Array.isArray(saved.messages)) return;
+  const url = new URL(location.href);
+  const demo = url.searchParams.get('demo') === '1';
+  if (demo) {
+    url.searchParams.delete('demo');
+    history.replaceState(history.state, '', url);
+  }
+  if (!Array.isArray(saved?.rows) || !Array.isArray(saved.messages)) {
+    if (demo) $('both').click();
+    return;
+  }
   receive({events:saved.rows,messages:saved.messages,example:saved.example,restored:true},false);
   rows=saved.rows;$('base').value=saved.base||'';$('baseLabel').hidden=!saved.needsBase;render();persist();
 }

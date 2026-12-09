@@ -12,41 +12,75 @@ const TalkCalendar = (() => {
     return date.toISOString().slice(0, 10);
   }
 
-  function extract(text, base) {
+  const clock = /(?:(오전|오후)\s*)?(\d{1,2})(?:시(?:\s*(\d{1,2})분|\s*(반))?|:(\d{2}))/;
+  function clockTime(match, period = match[1]) {
+    const hour = Number(match[2]);
+    const minutes = Number(match[3] || match[5] || (match[4] ? 30 : 0));
+    if (minutes > 59 || (period ? hour < 1 || hour > 12 : hour > 23)) return '';
+    const hours = period ? hour % 12 + (period === '오후' ? 12 : 0) : hour;
+    return String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0');
+  }
+
+  function extractConversation(text, base) {
     const absolute = /(?:(\d{4})\s*(?:년|[-./])\s*)?(\d{1,2})\s*(?:월\s*|[-./])(\d{1,2})일?(?!\d)/;
-    const relative = /(?:이번|다음)\s*주\s*[월화수목금토일]요일|오늘|내일|모레/;
-    const clock = /(?:(오전|오후)\s*)?(\d{1,2})(?:시(?:\s*(\d{1,2})분|\s*(반))?|:(\d{2}))/;
-    const rows = [];
-    let current=base;
+    const relative = /(?:이번|다음)\s*주\s*([월화수목금토일])요일|오늘|내일|모레/;
+    const separator = /^[-\s]*(\d{4})[년./-]\s*(\d{1,2})[월./-]\s*(\d{1,2})일?(?:\s*[월화수목금토일]요일)?[-\s]*$/;
+    const mobile = /^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일\s+(?:오전|오후)\s*\d{1,2}:\d{2},\s*([^:]+?)\s*:\s*/;
+    const speaker = /^(?:\[([^\]]+)\](?:\s*\[(?:(?:오전|오후)\s*)?\d{1,2}:\d{2}\])?|(?!\d{1,2}:)([^:\s]{1,15})\s*:)\s*/;
+    const events = [], messages = [];
+    let current = base;
     for (const line of text.split(/\r?\n/)) {
-      const speaker = line.match(/^\s*(?:\[([^\]]+)\]|([^:\s]{1,15})\s*:)\s*/);
-      let body = line.slice(speaker?.[0].length || 0).trim();
-      const separator=/^[-\s]*(\d{4})[년.\/-]\s*(\d{1,2})[월.\/-]\s*(\d{1,2})(?:일)?(?:\s*[월화수목금토일]요일)?[-\s]*$/.exec(body);
-      if(separator){current=dayString(...separator.slice(1).map(Number));continue;}
-      const deadline=/까지|마감|제출/.test(body);
-      const date = body.match(absolute);
-      const rel = body.match(relative);
-      if (!date && !rel) continue;
-      const day = date ? dayString(Number(date[1] || current.slice(0,4)), Number(date[2]), Number(date[3]))
-        : relativeDay(current, /요일/.test(rel[0]) ? (rel[0].startsWith('이번')?'this_':'next_')+('월화수목금토일'.indexOf(rel[0].at(-3))+1) : ({오늘:'today',내일:'tomorrow',모레:'after_tomorrow'})[rel[0]]);
-      body = body.replace(date?.[0] || rel[0], '').trim();
-      const hour = body.match(clock);
-      let time = '', endTime='';
-      if (hour) {
-        const numeral = Number(hour[2]);
-        const minutes = Number(hour[3] || hour[5] || (hour[4] ? 30 : 0));
-        if (numeral < (hour[1] ? 1 : 0) || numeral > (hour[1] ? 12 : 23) || minutes > 59) continue;
-        const hours = hour[1] ? numeral % 12 + (hour[1] === '오후' ? 12 : 0) : numeral;
-        time = String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0');
-        body = body.replace(hour[0], '');
-        const until=/^\s*(?:~|–|부터|-)\s*/.exec(body);
-        const second=until && body.slice(until[0].length).match(clock);
-        if(second && second.index===0){const h=Number(second[2]),period=second[1]||hour[1];endTime=String(period?h%12+(period==='오후'?12:0):h).padStart(2,'0')+':'+String(Number(second[3]||second[5]||(second[4]?30:0))).padStart(2,'0');body=body.slice(until[0].length+second[0].length);}
+      let body = line.trim();
+      if (!body) continue;
+      const header = body.match(separator);
+      if (header) {
+        current = dayString(...header.slice(1, 4).map(Number));
+        messages.push({kind:'date', day:current, text:body});
+        continue;
       }
-      const title = body.replace(/^\s*(?:까지|부터|에)\s*/, '').trim();
-      if (title) rows.push({title, day, time,endTime,kind:deadline&&!endTime?'deadline':'meeting',status:/취소/.test(body)?'cancelled':'confirmed', owner:speaker?.[1] || speaker?.[2] || '', selected:true});
+      const sent = body.match(mobile);
+      const prefix = sent || body.match(speaker);
+      const owner = sent ? sent[4] : prefix?.[1] || prefix?.[2] || '';
+      if (sent) current = dayString(...sent.slice(1, 4).map(Number));
+      if (prefix) body = body.slice(prefix[0].length).trim();
+      const index = messages.length;
+      messages.push({kind:'message', speaker:owner, text:body});
+
+      const date = body.match(absolute), rel = body.match(relative);
+      if (!date && !rel) continue;
+      const rule = rel?.[1] ? (rel[0].startsWith('이번') ? 'this_' : 'next_') + ('월화수목금토일'.indexOf(rel[1]) + 1)
+        : ({오늘:'today', 내일:'tomorrow', 모레:'after_tomorrow'})[rel?.[0]];
+      const day = date ? dayString(Number(date[1] || current?.slice(0, 4)), Number(date[2]), Number(date[3]))
+        : relativeDay(current, rule);
+      const deadline = /까지|마감|제출/.test(body);
+      body = body.replace((date || rel)[0], '').trim();
+
+      const start = body.match(clock);
+      let time = '', endTime = '';
+      if (start) {
+        time = clockTime(start);
+        if (!time) continue;
+        let after = body.slice(start.index + start[0].length);
+        const range = after.match(/^\s*(?:~|–|부터|-)\s*/);
+        const finish = range && after.slice(range[0].length).match(clock);
+        if (finish && finish.index === 0) {
+          endTime = clockTime(finish, finish[1] || start[1]);
+          if (!endTime) continue;
+          after = after.slice(range[0].length + finish[0].length);
+        }
+        body = body.slice(0, start.index) + ' ' + after.replace(/^\s*(?:까지|부터|에)(?=\s|$)/, '');
+      }
+      const title = body.replace(/^\s*(?:까지|부터|에)\s*/, '').replace(/\s+/g, ' ').trim();
+      if (!title) continue;
+      events.push({title, day, time, endTime, kind:deadline && !endTime ? 'deadline' : 'meeting',
+        status:/취소/.test(body) ? 'cancelled' : day ? 'confirmed' : 'undated', owner,
+        evidence:[index], anchor:index, selected:true});
     }
-    return rows;
+    return {events, messages};
+  }
+
+  function extract(text, base) {
+    return extractConversation(text, base).events;
   }
 
   function escapeText(value) {
@@ -63,7 +97,28 @@ const TalkCalendar = (() => {
     }
     return output;
   }
+  function isDay(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(value + 'T00:00:00Z');
+    return Number.isFinite(+date) && date.toISOString().slice(0, 10) === value;
+  }
+
+  function scheduleError(row) {
+    if (!row.title?.trim()) return '일정명을 입력하세요.';
+    if (!isDay(row.day)) return '시작 날짜를 확인하세요.';
+    const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    if (row.time && !validTime.test(row.time)) return '시작 시간을 확인하세요.';
+    if (row.kind === 'deadline') return '';
+    if (row.endDay && (!isDay(row.endDay) || row.endDay < row.day)) return '종료 날짜는 시작 날짜 이후나 같은 날로 지정하세요.';
+    if (row.endTime && (!row.time || !validTime.test(row.endTime))) return '시작 시간과 종료 시간을 함께 확인하세요.';
+    if (row.time && row.endDay && row.endDay !== row.day && !row.endTime) return '여러 날에 걸친 약속은 종료 시간도 입력하세요.';
+    if (row.endDay === row.day && row.endTime && row.endTime < row.time) return '같은 날 종료 시간은 시작 시간 이후로 지정하세요.';
+    return '';
+  }
+
   function eventValues(row) {
+    const error = scheduleError(row);
+    if (error) throw Error(error);
     const deadline = row.kind === 'deadline';
     const title = deadline && !row.title.includes('마감') ? row.title+' 마감' : row.title;
     const notes = [];
@@ -71,7 +126,7 @@ const TalkCalendar = (() => {
     if (row.owner) notes.push('담당자 '+row.owner);
     if (row.description) notes.push(row.description);
     const description = notes.join('\n');
-    if (!row.time) return {title,description,start:row.day.replace(/-/g,''),end:shiftDay(row.day,1).replace(/-/g,''),allDay:true};
+    if (!row.time) return {title,description,start:row.day.replace(/-/g,''),end:shiftDay((!deadline && row.endDay) || row.day,1).replace(/-/g,''),allDay:true};
     const instant = (day, time) => Date.parse(day+'T'+time+':00+09:00');
     const format = ms => new Date(ms).toISOString().replace(/[-:]/g,'').replace('.000','');
     const start=instant(row.day,row.time);
@@ -100,7 +155,7 @@ const TalkCalendar = (() => {
     return 'https://calendar.google.com/calendar/render?'+new URLSearchParams({action:'TEMPLATE',text:e.title,dates:e.start+'/'+e.end,ctz:'Asia/Seoul',location:row.place||'',details:e.description});
   }
   function relativeDay(base,rule) {
-    if (!base || !rule) return '';
+    if (!isDay(base) || !rule) return '';
     const offsets = {today:0,tomorrow:1,after_tomorrow:2};
     if (Object.hasOwn(offsets,rule)) return shiftDay(base,offsets[rule]);
     const parts = /^(upcoming|this|next)_([1-7])$/.exec(rule);
@@ -109,6 +164,6 @@ const TalkCalendar = (() => {
     const diff = Number(parts[2]) - weekday;
     return shiftDay(base,parts[1] === 'next' ? diff+7 : parts[1] === 'this' ? diff : (diff+7)%7);
   }
-  return {extract,toICS,google,relativeDay,clockLabel};
+  return {extract,extractConversation,toICS,google,relativeDay,clockLabel,scheduleError};
 })();
 if (typeof module !== 'undefined') module.exports = TalkCalendar;

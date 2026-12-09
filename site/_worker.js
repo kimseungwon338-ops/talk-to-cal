@@ -135,7 +135,10 @@ export default {
         const seen=new Set();
         result.events=events.filter(e=>{const signature=JSON.stringify([e.status,e.title,e.day,e.rule,e.time,e.owner,e.place,e.anchor]);if(seen.has(signature))return false;seen.add(signature);return true;});
         for (const m of result.messages) {
-          if (m.kind === 'date' && /^\s*-{3,}/.test(m.text)) m.day = '';
+          if (m.kind !== 'date' || !/^\s*-{3,}/.test(m.text)) continue;
+          const header = /(\d{4})\s*(?:년|[./-])\s*(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})/.exec(m.text);
+          const day = header && [header[1], header[2].padStart(2, '0'), header[3].padStart(2, '0')].join('-');
+          m.day = validDay(day) ? day : '';
         }
         const normalize = text => text.normalize('NFKC').replace(/\s+/g,'');
         const lines = result.messages.map(m => m.kind === 'message' ? normalize(m.text) : '');
@@ -143,13 +146,16 @@ export default {
           const text = normalize(quote);
           if (!text) return -1;
           const exact = lines.indexOf(text);
-          if (exact >= 0) return exact;
+          if (exact >= 0) return lines.lastIndexOf(text) === exact ? exact : -1;
           const matches = lines.flatMap((line,i) => line.includes(text) ? [i] : []);
           return matches.length === 1 ? matches[0] : -1;
         };
         for (const event of result.events) {
           event.evidence = [...new Set(event.evidence.map(locate).filter(i => i >= 0))];
-          if (!event.evidence.length) return fail(502,'대화 근거를 읽지 못했어요. 다시 시도하세요.');
+          if (!event.evidence.length) {
+            event.confirmed = false;
+            event.reason = '이 일정의 근거 문장을 특정하기 어려워요. 대화와 대조해 주세요.';
+          }
           if (event.status==='changed') {
             const [first,last]=event.evidence;
             const before=normalize(event.beforeValue || ''), after=normalize(event.afterValue || '');
@@ -157,7 +163,10 @@ export default {
               lines[first]?.includes(before) && lines[last]?.includes(after) &&
               !result.events.some(other=>other!==event && other.evidence?.some(ref=> (typeof ref==='number'?ref:locate(ref))===first));
             event.change=supported ? event.beforeValue+' → '+event.afterValue+' 변경' : '';
-            if (!supported) event.status='confirmed';
+            if (!supported) {
+              event.confirmed = false;
+              event.reason = '변경 전후의 근거가 충분하지 않아요. 최종 일정을 확인해 주세요.';
+            }
           } else event.change='';
           event.anchor = locate(event.anchor);
           const support = [...event.evidence,event.anchor].map(i => result.messages[i]?.text || '').join(' ');
